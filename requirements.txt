@@ -1,0 +1,8 @@
+python-telegram-bot>=21.0
+google-genai>=1.0.0
+openai>=1.0.0
+python-dotenv>=1.0.0
+starlette>=0.40.0
+uvicorn>=0.30.0
+pytest>=8.0.0
+pytest-asyncio>=0.24.0

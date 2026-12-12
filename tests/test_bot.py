@@ -1,0 +1,260 @@
+"""Unit tests for the Telegram AI auto-reply bot."""
+
+from __future__ import annotations
+
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+import pytest
+from starlette.testclient import TestClient
+from telegram.constants import ChatType
+
+from ai_service import AIReplyService, ChatMessage
+from bot import TelegramAutoReplyBot, create_webhook_app, extract_prompt_for_chat, split_message
+from config import Settings
+
+
+class FakeProvider:
+    """In-memory deterministic AI provider for testing."""
+
+    def __init__(self, reply_text: str = "Namaste! Kaise madad karoon?", should_fail: bool = False) -> None:
+        self.model_name = "fake-model"
+        self.reply_text = reply_text
+        self.should_fail = should_fail
+        self.calls: list[tuple[str, list[ChatMessage]]] = []
+
+    def generate(self, system_prompt: str, messages: list[ChatMessage]) -> str:
+        self.calls.append((system_prompt, list(messages)))
+        if self.should_fail:
+            raise RuntimeError("API error")
+        return self.reply_text
+
+
+def _make_settings(**overrides: object) -> Settings:
+    defaults: dict[str, object] = {
+        "telegram_bot_token": "test-token",
+        "ai_provider": "gemini",
+        "gemini_api_key": "test-gemini-key",
+        "max_history_messages": 4,
+        "cooldown_seconds": 0.0,
+        "reply_in_groups": True,
+    }
+    defaults.update(overrides)
+    return Settings(**defaults)  # type: ignore[arg-type]
+
+
+def test_settings_from_env_validation() -> None:
+    with pytest.raises(ValueError, match="TELEGRAM_BOT_TOKEN"):
+        Settings.from_env({}, load_file=False)
+
+    with pytest.raises(ValueError, match="GEMINI_API_KEY"):
+        Settings.from_env({"TELEGRAM_BOT_TOKEN": "abc", "AI_PROVIDER": "gemini"}, load_file=False)
+
+    with pytest.raises(ValueError, match="OPENAI_API_KEY"):
+        Settings.from_env({"TELEGRAM_BOT_TOKEN": "abc", "AI_PROVIDER": "openai"}, load_file=False)
+
+    settings = Settings.from_env(
+        {
+            "TELEGRAM_BOT_TOKEN": "abc",
+            "AI_PROVIDER": "gemini",
+            "GEMINI_API_KEY": "key-123",
+            "ALLOWED_USER_IDS": "101, 202",
+            "REPLY_IN_GROUPS": "false",
+        },
+        load_file=False,
+    )
+    assert settings.allowed_user_ids == {101, 202}
+    assert settings.reply_in_groups is False
+
+
+@pytest.mark.asyncio
+async def test_ai_service_tracks_and_trims_history() -> None:
+    provider = FakeProvider(reply_text="Reply 1")
+    service = AIReplyService(_make_settings(max_history_messages=2), provider=provider)
+
+    reply1 = await service.generate_reply(chat_id=10, user_text="Hi")
+    assert reply1 == "Reply 1"
+
+    provider.reply_text = "Reply 2"
+    reply2 = await service.generate_reply(chat_id=10, user_text="How are you?")
+    assert reply2 == "Reply 2"
+
+    # Second call should include previous 2 messages (Hi + Reply 1) plus new user message
+    assert [m.content for m in provider.calls[1][1]] == ["Hi", "Reply 1", "How are you?"]
+
+    # Bounded to max_history_messages=2
+    history = service.get_history(10)
+    assert [m.content for m in history] == ["How are you?", "Reply 2"]
+
+    service.clear_history(10)
+    assert service.get_history(10) == []
+
+
+@pytest.mark.asyncio
+async def test_ai_service_handles_provider_failure_gracefully() -> None:
+    provider = FakeProvider(should_fail=True)
+    service = AIReplyService(_make_settings(), provider=provider)
+
+    reply = await service.generate_reply(chat_id=99, user_text="Hello")
+    assert "temporary issue" in reply.lower()
+    assert service.get_history(99) == []
+
+
+@pytest.mark.asyncio
+async def test_ai_service_uses_fallback_provider_on_primary_failure() -> None:
+    primary = FakeProvider(should_fail=True)
+    backup = FakeProvider(reply_text="Backup reply works!")
+    service = AIReplyService(_make_settings(), provider=primary, fallback_provider=backup)
+
+    reply = await service.generate_reply(chat_id=77, user_text="Hello")
+    assert reply == "Backup reply works!"
+    assert [m.content for m in service.get_history(77)] == ["Hello", "Backup reply works!"]
+
+
+def test_split_message_chunks_long_text() -> None:
+    short = "Hello world"
+    assert split_message(short, max_length=50) == ["Hello world"]
+
+    long_text = ("word " * 30).strip()
+    chunks = split_message(long_text, max_length=40)
+    assert len(chunks) > 1
+    assert all(len(chunk) <= 40 for chunk in chunks)
+    assert " ".join(chunks) == long_text
+
+
+def test_extract_prompt_for_private_and_group_chats() -> None:
+    private_msg = SimpleNamespace(
+        text="Kya haal hai?",
+        chat=SimpleNamespace(type=ChatType.PRIVATE),
+        reply_to_message=None,
+    )
+    assert extract_prompt_for_chat(private_msg, bot_id=1, bot_username="mybot", reply_in_groups=False) == "Kya haal hai?"
+
+    group_plain_msg = SimpleNamespace(
+        text="Random group chat message",
+        chat=SimpleNamespace(type=ChatType.GROUP),
+        reply_to_message=None,
+    )
+    assert extract_prompt_for_chat(group_plain_msg, bot_id=1, bot_username="mybot", reply_in_groups=True) is None
+
+    group_mention_msg = SimpleNamespace(
+        text="@mybot price kya hai?",
+        chat=SimpleNamespace(type=ChatType.SUPERGROUP),
+        reply_to_message=None,
+    )
+    assert extract_prompt_for_chat(group_mention_msg, bot_id=1, bot_username="mybot", reply_in_groups=True) == "price kya hai?"
+
+    group_reply_msg = SimpleNamespace(
+        text="Aur detail batao",
+        chat=SimpleNamespace(type=ChatType.GROUP),
+        reply_to_message=SimpleNamespace(from_user=SimpleNamespace(id=1)),
+    )
+    assert extract_prompt_for_chat(group_reply_msg, bot_id=1, bot_username="mybot", reply_in_groups=True) == "Aur detail batao"
+
+
+@pytest.mark.asyncio
+async def test_bot_pause_resume_and_cooldown() -> None:
+    now = [100.0]
+    provider = FakeProvider(reply_text="Auto reply!")
+    settings = _make_settings(cooldown_seconds=5.0, allowed_user_ids={42})
+    service = AIReplyService(settings, provider=provider)
+    bot = TelegramAutoReplyBot(settings=settings, ai_service=service, clock=lambda: now[0])
+
+    replies: list[str] = []
+    actions: list[str] = []
+
+    class DummyMessage:
+        def __init__(self, text: str, chat_id: int = 42, user_id: int = 42) -> None:
+            self.text = text
+            self.chat = SimpleNamespace(id=chat_id, type=ChatType.PRIVATE)
+            self.reply_to_message = None
+
+        async def reply_text(self, text: str) -> None:
+            replies.append(text)
+
+    class DummyBot:
+        id = 999
+        username = "helper_bot"
+
+        async def send_chat_action(self, chat_id: int, action: str) -> None:
+            actions.append(action)
+
+    context = SimpleNamespace(bot=DummyBot())
+
+    def make_update(text: str, user_id: int = 42, chat_id: int = 42) -> SimpleNamespace:
+        msg = DummyMessage(text=text, chat_id=chat_id, user_id=user_id)
+        return SimpleNamespace(
+            effective_message=msg,
+            effective_chat=msg.chat,
+            effective_user=SimpleNamespace(id=user_id, is_bot=False),
+        )
+
+    # Unauthorized user is ignored
+    await bot.handle_text_message(make_update("Hi", user_id=777), context)  # type: ignore[arg-type]
+    assert replies == []
+
+    # Allowed user gets auto-reply
+    await bot.handle_text_message(make_update("Hi"), context)  # type: ignore[arg-type]
+    assert replies == ["Auto reply!"]
+    assert len(actions) == 1
+
+    # Immediate second message is skipped due to cooldown
+    await bot.handle_text_message(make_update("Hello again"), context)  # type: ignore[arg-type]
+    assert replies == ["Auto reply!"]
+
+    # After cooldown, pause stops auto-reply and resume re-enables it
+    now[0] += 10.0
+    await bot.pause_command(make_update("/pause"), context)  # type: ignore[arg-type]
+    await bot.handle_text_message(make_update("Are you there?"), context)  # type: ignore[arg-type]
+    assert len(replies) == 2  # initial reply + pause confirmation
+
+    await bot.resume_command(make_update("/resume"), context)  # type: ignore[arg-type]
+    await bot.handle_text_message(make_update("Now?"), context)  # type: ignore[arg-type]
+    assert replies[-1] == "Auto reply!"
+
+
+def test_settings_uses_render_external_url_for_webhook() -> None:
+    settings = Settings.from_env(
+        {
+            "TELEGRAM_BOT_TOKEN": "abc",
+            "GEMINI_API_KEY": "key-123",
+            "RENDER_EXTERNAL_URL": "https://my-bot.onrender.com/",
+            "PORT": "10000",
+        },
+        load_file=False,
+    )
+    assert settings.webhook_url == "https://my-bot.onrender.com"
+    assert settings.port == 10000
+
+
+def test_webhook_app_health_and_secret_verification() -> None:
+    fake_ptb_app = SimpleNamespace(
+        initialize=AsyncMock(),
+        start=AsyncMock(),
+        stop=AsyncMock(),
+        shutdown=AsyncMock(),
+        process_update=AsyncMock(),
+        bot=SimpleNamespace(set_webhook=AsyncMock()),
+    )
+    settings = _make_settings(
+        webhook_url="https://example.onrender.com",
+        webhook_secret="my-secret-123",
+    )
+    web_app = create_webhook_app(fake_ptb_app, settings, register_webhook=True)  # type: ignore[arg-type]
+
+    with TestClient(web_app) as client:
+        health_resp = client.get("/health")
+        assert health_resp.status_code == 200
+        assert health_resp.json()["status"] == "ok"
+
+        root_resp = client.get("/")
+        assert root_resp.status_code == 200
+
+        bad_secret_resp = client.post("/webhook", json={"update_id": 1}, headers={"X-Telegram-Bot-Api-Secret-Token": "wrong"})
+        assert bad_secret_resp.status_code == 403
+
+        ok_resp = client.post("/webhook", json={"update_id": 2}, headers={"X-Telegram-Bot-Api-Secret-Token": "my-secret-123"})
+        assert ok_resp.status_code == 200
+        assert ok_resp.json() == {"ok": True}
+
+    fake_ptb_app.bot.set_webhook.assert_awaited_once()
+    fake_ptb_app.process_update.assert_awaited_once()
