@@ -9,7 +9,13 @@ from starlette.testclient import TestClient
 from telegram.constants import ChatType
 
 from ai_service import AIReplyService, ChatMessage
-from bot import TelegramAutoReplyBot, create_webhook_app, extract_prompt_for_chat, split_message
+from bot import (
+    TelegramAutoReplyBot,
+    create_webhook_app,
+    extract_prompt_for_chat,
+    normalize_webhook_secret,
+    split_message,
+)
 from config import Settings
 
 
@@ -258,3 +264,14 @@ def test_webhook_app_health_and_secret_verification() -> None:
 
     fake_ptb_app.bot.set_webhook.assert_awaited_once()
     fake_ptb_app.process_update.assert_awaited_once()
+
+
+def test_normalize_webhook_secret_sanitizes_invalid_chars() -> None:
+    assert normalize_webhook_secret(None) is None
+    assert normalize_webhook_secret("valid_Secret-123") == "valid_Secret-123"
+
+    normalized = normalize_webhook_secret("abc+def/ghi==")
+    assert normalized is not None
+    assert len(normalized) == 64
+    assert normalized.isalnum()
+    assert normalized == normalize_webhook_secret("abc+def/ghi==")

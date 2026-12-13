@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
+import hashlib
 import logging
 import re
 import secrets
@@ -239,9 +240,18 @@ class TelegramAutoReplyBot:
         return app
 
 
+def normalize_webhook_secret(secret: str | None) -> str | None:
+    """Ensure webhook secret matches Telegram's [A-Za-z0-9_-]{1,256} requirement."""
+    if not secret:
+        return None
+    if re.fullmatch(r"[A-Za-z0-9_-]{1,256}", secret):
+        return secret
+    return hashlib.sha256(secret.encode("utf-8")).hexdigest()
+
+
 def create_webhook_app(ptb_app: Application, settings: Settings, register_webhook: bool = True) -> Starlette:
     """Build an ASGI Starlette app with healthcheck and Telegram webhook endpoints."""
-    webhook_secret = settings.webhook_secret
+    webhook_secret = normalize_webhook_secret(settings.webhook_secret)
 
     @asynccontextmanager
     async def lifespan(_: Starlette):
