@@ -111,13 +111,18 @@ def create_provider(settings: Settings) -> ReplyProvider:
 
 def create_fallback_providers(settings: Settings) -> list[ReplyProvider]:
     """Instantiate all secondary configured AI providers in fallback priority order."""
-    providers: list[ReplyProvider] = []
+    return [provider for _, provider in create_named_fallback_providers(settings)]
+
+
+def create_named_fallback_providers(settings: Settings) -> list[tuple[str, ReplyProvider]]:
+    """Instantiate secondary configured AI providers as (name, provider) pairs."""
+    providers: list[tuple[str, ReplyProvider]] = []
     for name in FALLBACK_ORDER:
         if name == settings.ai_provider:
             continue
         provider = _build_provider_by_name(settings, name)
         if provider is not None:
-            providers.append(provider)
+            providers.append((name, provider))
     return providers
 
 
@@ -134,10 +139,14 @@ class AIReplyService:
         self._provider = provider or create_provider(settings)
         if fallback_providers is not None:
             self._fallback_providers = list(fallback_providers)
+            self._fallback_names = [p.model_name for p in self._fallback_providers]
         elif provider is None:
-            self._fallback_providers = create_fallback_providers(settings)
+            named = create_named_fallback_providers(settings)
+            self._fallback_providers = [p for _, p in named]
+            self._fallback_names = [name for name, _ in named]
         else:
             self._fallback_providers = []
+            self._fallback_names = []
         self._history: dict[int, deque[ChatMessage]] = {}
 
     @property
@@ -147,6 +156,11 @@ class AIReplyService:
     @property
     def model_name(self) -> str:
         return self._provider.model_name
+
+    @property
+    def fallback_names(self) -> list[str]:
+        """Return configured backup provider names in fallback order."""
+        return list(self._fallback_names)
 
     def clear_history(self, chat_id: int) -> None:
         """Clear saved conversation memory for a chat."""

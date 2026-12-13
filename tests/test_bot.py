@@ -225,6 +225,10 @@ async def test_bot_pause_resume_and_cooldown() -> None:
     await bot.handle_text_message(make_update("Now?"), context)  # type: ignore[arg-type]
     assert replies[-1] == "Auto reply!"
 
+    await bot.status_command(make_update("/status"), context)  # type: ignore[arg-type]
+    assert "Provider: gemini" in replies[-1]
+    assert "Fallbacks:" in replies[-1]
+
 
 def test_settings_uses_render_external_url_for_webhook() -> None:
     settings = Settings.from_env(

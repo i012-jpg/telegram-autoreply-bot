@@ -187,10 +187,12 @@ class TelegramAutoReplyBot:
             return
         state = "paused" if self.is_chat_paused(update.effective_chat.id) else "active"
         history_count = len(self.ai_service.get_history(update.effective_chat.id))
+        fallbacks = ", ".join(self.ai_service.fallback_names) or "none"
         await update.effective_message.reply_text(
             f"Status: {state}\n"
             f"Provider: {self.ai_service.provider_name}\n"
             f"Model: {self.ai_service.model_name}\n"
+            f"Fallbacks: {fallbacks}\n"
             f"Group replies: {'enabled' if self.settings.reply_in_groups else 'disabled'}\n"
             f"Saved messages in this chat: {history_count}"
         )
