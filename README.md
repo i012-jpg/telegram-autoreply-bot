@@ -6,7 +6,7 @@ A Python Telegram automation bot built with `python-telegram-bot` that automatic
 
 - **Automatic AI Replies**: Responds to private DMs automatically with context-aware replies.
 - **Smart Group Support**: In group chats (`REPLY_IN_GROUPS=true`), replies when `@mentioned` or when someone replies to the bot's message.
-- **Multi-Provider**: Supports Google Gemini (`gemini-3.5-flash-lite` by default) and OpenAI (`gpt-4o-mini` by default).
+- **Multi-Provider with Automatic Fallback**: Supports Google Gemini (`gemini-3.5-flash-lite`), Groq (`openai/gpt-oss-120b`, free & fast), and OpenAI (`gpt-4o-mini`), automatically falling back to backup keys if the primary provider fails.
 - **Conversation Memory**: Remembers recent messages per chat (`MAX_HISTORY_MESSAGES`).
 - **Built-in Commands**:
   - `/start` — Welcome message

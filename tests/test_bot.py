@@ -8,7 +8,7 @@ import pytest
 from starlette.testclient import TestClient
 from telegram.constants import ChatType
 
-from ai_service import AIReplyService, ChatMessage
+from ai_service import AIReplyService, ChatMessage, create_fallback_providers
 from bot import (
     TelegramAutoReplyBot,
     create_webhook_app,
@@ -54,6 +54,9 @@ def test_settings_from_env_validation() -> None:
 
     with pytest.raises(ValueError, match="GEMINI_API_KEY"):
         Settings.from_env({"TELEGRAM_BOT_TOKEN": "abc", "AI_PROVIDER": "gemini"}, load_file=False)
+
+    with pytest.raises(ValueError, match="GROQ_API_KEY"):
+        Settings.from_env({"TELEGRAM_BOT_TOKEN": "abc", "AI_PROVIDER": "groq"}, load_file=False)
 
     with pytest.raises(ValueError, match="OPENAI_API_KEY"):
         Settings.from_env({"TELEGRAM_BOT_TOKEN": "abc", "AI_PROVIDER": "openai"}, load_file=False)
@@ -108,8 +111,13 @@ async def test_ai_service_handles_provider_failure_gracefully() -> None:
 @pytest.mark.asyncio
 async def test_ai_service_uses_fallback_provider_on_primary_failure() -> None:
     primary = FakeProvider(should_fail=True)
-    backup = FakeProvider(reply_text="Backup reply works!")
-    service = AIReplyService(_make_settings(), provider=primary, fallback_provider=backup)
+    groq_backup = FakeProvider(should_fail=True)
+    openai_backup = FakeProvider(reply_text="Backup reply works!")
+    service = AIReplyService(
+        _make_settings(),
+        provider=primary,
+        fallback_providers=[groq_backup, openai_backup],
+    )
 
     reply = await service.generate_reply(chat_id=77, user_text="Hello")
     assert reply == "Backup reply works!"
@@ -275,3 +283,17 @@ def test_normalize_webhook_secret_sanitizes_invalid_chars() -> None:
     assert len(normalized) == 64
     assert normalized.isalnum()
     assert normalized == normalize_webhook_secret("abc+def/ghi==")
+
+
+def test_create_fallback_providers_orders_groq_then_openai() -> None:
+    settings = _make_settings(
+        ai_provider="gemini",
+        gemini_api_key="g-key",
+        groq_api_key="groq-key",
+        openai_api_key="oa-key",
+    )
+    fallbacks = create_fallback_providers(settings)
+    assert [provider.model_name for provider in fallbacks] == [
+        "openai/gpt-oss-120b",
+        "gpt-4o-mini",
+    ]

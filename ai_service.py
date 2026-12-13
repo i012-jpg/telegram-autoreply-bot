@@ -6,9 +6,12 @@ import asyncio
 import logging
 from collections import deque
 from dataclasses import dataclass
-from typing import Protocol
+from typing import Protocol, Sequence
 
 from config import Settings
+
+GROQ_BASE_URL = "https://api.groq.com/openai/v1"
+FALLBACK_ORDER = ("gemini", "groq", "openai")
 
 logger = logging.getLogger(__name__)
 
@@ -79,31 +82,43 @@ class OpenAIProvider:
         return text or "I couldn't generate a response right now. Please try again."
 
 
-def create_provider(settings: Settings) -> ReplyProvider:
-    """Instantiate the primary configured AI provider from Settings."""
-    if settings.ai_provider == "gemini":
-        assert settings.gemini_api_key is not None
+def _build_provider_by_name(settings: Settings, name: str) -> ReplyProvider | None:
+    """Build a provider instance by name if its credentials are configured."""
+    if name == "gemini" and settings.gemini_api_key:
         return GeminiProvider(api_key=settings.gemini_api_key, model_name=settings.gemini_model)
-
-    assert settings.openai_api_key is not None
-    return OpenAIProvider(
-        api_key=settings.openai_api_key,
-        model_name=settings.openai_model,
-        base_url=settings.openai_base_url,
-    )
-
-
-def create_fallback_provider(settings: Settings) -> ReplyProvider | None:
-    """Instantiate the secondary AI provider if a backup key is configured."""
-    if settings.ai_provider == "gemini" and settings.openai_api_key:
+    if name == "groq" and settings.groq_api_key:
+        return OpenAIProvider(
+            api_key=settings.groq_api_key,
+            model_name=settings.groq_model,
+            base_url=GROQ_BASE_URL,
+        )
+    if name == "openai" and settings.openai_api_key:
         return OpenAIProvider(
             api_key=settings.openai_api_key,
             model_name=settings.openai_model,
             base_url=settings.openai_base_url,
         )
-    if settings.ai_provider == "openai" and settings.gemini_api_key:
-        return GeminiProvider(api_key=settings.gemini_api_key, model_name=settings.gemini_model)
     return None
+
+
+def create_provider(settings: Settings) -> ReplyProvider:
+    """Instantiate the primary configured AI provider from Settings."""
+    provider = _build_provider_by_name(settings, settings.ai_provider)
+    if provider is None:
+        raise ValueError(f"Missing credentials for primary AI provider: {settings.ai_provider}")
+    return provider
+
+
+def create_fallback_providers(settings: Settings) -> list[ReplyProvider]:
+    """Instantiate all secondary configured AI providers in fallback priority order."""
+    providers: list[ReplyProvider] = []
+    for name in FALLBACK_ORDER:
+        if name == settings.ai_provider:
+            continue
+        provider = _build_provider_by_name(settings, name)
+        if provider is not None:
+            providers.append(provider)
+    return providers
 
 
 class AIReplyService:
@@ -113,16 +128,16 @@ class AIReplyService:
         self,
         settings: Settings,
         provider: ReplyProvider | None = None,
-        fallback_provider: ReplyProvider | None = None,
+        fallback_providers: Sequence[ReplyProvider] | None = None,
     ) -> None:
         self._settings = settings
         self._provider = provider or create_provider(settings)
-        if fallback_provider is not None:
-            self._fallback_provider: ReplyProvider | None = fallback_provider
+        if fallback_providers is not None:
+            self._fallback_providers = list(fallback_providers)
         elif provider is None:
-            self._fallback_provider = create_fallback_provider(settings)
+            self._fallback_providers = create_fallback_providers(settings)
         else:
-            self._fallback_provider = None
+            self._fallback_providers = []
         self._history: dict[int, deque[ChatMessage]] = {}
 
     @property
@@ -158,26 +173,27 @@ class AIReplyService:
         history = self.get_history(chat_id)
         messages = [*history, ChatMessage(role="user", content=cleaned)]
 
-        try:
-            reply = await asyncio.to_thread(
-                self._provider.generate,
-                self._settings.system_prompt,
-                messages,
-            )
-        except Exception:
-            logger.exception("Primary AI provider failed while generating reply for chat %s", chat_id)
-            if self._fallback_provider is None:
-                return "Sorry, I ran into a temporary issue generating a reply. Please try again in a moment."
+        reply: str | None = None
+        candidates = [self._provider, *self._fallback_providers]
+        for idx, candidate in enumerate(candidates):
             try:
-                logger.info("Trying fallback provider (%s) for chat %s", self._fallback_provider.model_name, chat_id)
                 reply = await asyncio.to_thread(
-                    self._fallback_provider.generate,
+                    candidate.generate,
                     self._settings.system_prompt,
                     messages,
                 )
+                break
             except Exception:
-                logger.exception("Fallback AI provider also failed for chat %s", chat_id)
-                return "Sorry, I ran into a temporary issue generating a reply. Please try again in a moment."
+                role_label = "Primary" if idx == 0 else f"Fallback #{idx}"
+                logger.exception(
+                    "%s AI provider (%s) failed while generating reply for chat %s",
+                    role_label,
+                    candidate.model_name,
+                    chat_id,
+                )
+
+        if reply is None:
+            return "Sorry, I ran into a temporary issue generating a reply. Please try again in a moment."
 
         self._append_message(chat_id, "user", cleaned)
         self._append_message(chat_id, "assistant", reply)

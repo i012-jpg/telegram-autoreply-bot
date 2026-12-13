@@ -39,6 +39,8 @@ class Settings:
     ai_provider: str = "gemini"
     gemini_api_key: str | None = None
     gemini_model: str = "gemini-3.5-flash-lite"
+    groq_api_key: str | None = None
+    groq_model: str = "openai/gpt-oss-120b"
     openai_api_key: str | None = None
     openai_model: str = "gpt-4o-mini"
     openai_base_url: str | None = None
@@ -63,14 +65,17 @@ class Settings:
             raise ValueError("TELEGRAM_BOT_TOKEN is required. Get one from @BotFather on Telegram.")
 
         provider = (source.get("AI_PROVIDER") or "gemini").strip().lower()
-        if provider not in {"gemini", "openai"}:
-            raise ValueError("AI_PROVIDER must be 'gemini' or 'openai'.")
+        if provider not in {"gemini", "groq", "openai"}:
+            raise ValueError("AI_PROVIDER must be 'gemini', 'groq', or 'openai'.")
 
         gemini_key = (source.get("GEMINI_API_KEY") or "").strip() or None
+        groq_key = (source.get("GROQ_API_KEY") or "").strip() or None
         openai_key = (source.get("OPENAI_API_KEY") or "").strip() or None
 
         if provider == "gemini" and not gemini_key:
             raise ValueError("GEMINI_API_KEY is required when AI_PROVIDER=gemini.")
+        if provider == "groq" and not groq_key:
+            raise ValueError("GROQ_API_KEY is required when AI_PROVIDER=groq.")
         if provider == "openai" and not openai_key:
             raise ValueError("OPENAI_API_KEY is required when AI_PROVIDER=openai.")
 
@@ -94,6 +99,8 @@ class Settings:
             ai_provider=provider,
             gemini_api_key=gemini_key,
             gemini_model=(source.get("GEMINI_MODEL") or "gemini-3.5-flash-lite").strip(),
+            groq_api_key=groq_key,
+            groq_model=(source.get("GROQ_MODEL") or "openai/gpt-oss-120b").strip(),
             openai_api_key=openai_key,
             openai_model=(source.get("OPENAI_MODEL") or "gpt-4o-mini").strip(),
             openai_base_url=(source.get("OPENAI_BASE_URL") or "").strip() or None,
