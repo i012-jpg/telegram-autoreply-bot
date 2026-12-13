@@ -14,7 +14,6 @@ A Python Telegram automation bot built with `python-telegram-bot` that automatic
   - `/reset` — Clear chat memory
   - `/pause` — Pause auto-replies in the current chat
   - `/resume` — Resume auto-replies in the current chat
-  - `/status` — Show provider, model, and state
 - **Access & Spam Guards**: Optional `ALLOWED_USER_IDS` allowlist and `COOLDOWN_SECONDS` rate limit.
 
 ## Setup

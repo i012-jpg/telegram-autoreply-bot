@@ -139,8 +139,7 @@ class TelegramAutoReplyBot:
             "/help - Sabhi commands dekhein\n"
             "/reset - Chat memory clear karein\n"
             "/pause - Auto-reply pause karein\n"
-            "/resume - Auto-reply wapas chalu karein\n"
-            "/status - Bot ka current status dekhein"
+            "/resume - Auto-reply wapas chalu karein"
         )
 
     async def help_command(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -151,8 +150,7 @@ class TelegramAutoReplyBot:
             "/start - Welcome message\n"
             "/reset - Clear recent conversation memory for this chat\n"
             "/pause - Pause automatic replies in this chat\n"
-            "/resume - Resume automatic replies in this chat\n"
-            "/status - Check AI provider, model, and auto-reply state\n\n"
+            "/resume - Resume automatic replies in this chat\n\n"
             "Tip: Group chats mein mujhe @mention karein ya mere message par reply karein."
         )
 
@@ -179,23 +177,6 @@ class TelegramAutoReplyBot:
             return
         self._paused_chats.discard(update.effective_chat.id)
         await update.effective_message.reply_text("Auto-reply resumed for this chat.")
-
-    async def status_command(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
-        if not update.effective_chat or not update.effective_message:
-            return
-        if not self.is_user_allowed(update.effective_user.id if update.effective_user else None):
-            return
-        state = "paused" if self.is_chat_paused(update.effective_chat.id) else "active"
-        history_count = len(self.ai_service.get_history(update.effective_chat.id))
-        fallbacks = ", ".join(self.ai_service.fallback_names) or "none"
-        await update.effective_message.reply_text(
-            f"Status: {state}\n"
-            f"Provider: {self.ai_service.provider_name}\n"
-            f"Model: {self.ai_service.model_name}\n"
-            f"Fallbacks: {fallbacks}\n"
-            f"Group replies: {'enabled' if self.settings.reply_in_groups else 'disabled'}\n"
-            f"Saved messages in this chat: {history_count}"
-        )
 
     async def handle_text_message(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         message = update.effective_message
@@ -237,7 +218,6 @@ class TelegramAutoReplyBot:
         app.add_handler(CommandHandler("reset", self.reset_command))
         app.add_handler(CommandHandler("pause", self.pause_command))
         app.add_handler(CommandHandler("resume", self.resume_command))
-        app.add_handler(CommandHandler("status", self.status_command))
         app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, self.handle_text_message))
         return app
 
