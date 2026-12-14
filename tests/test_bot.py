@@ -106,8 +106,33 @@ async def test_ai_service_handles_provider_failure_gracefully() -> None:
     service = AIReplyService(_make_settings(), provider=provider)
 
     reply = await service.generate_reply(chat_id=99, user_text="Hello")
-    assert "temporary issue" in reply.lower()
+    assert "namaste" in reply.lower()
     assert service.get_history(99) == []
+
+    other_reply = await service.generate_reply(chat_id=99, user_text="What is quantum physics?")
+    assert "heavy traffic" in other_reply.lower()
+
+
+@pytest.mark.asyncio
+async def test_rules_first_and_rules_only_modes() -> None:
+    provider = FakeProvider(reply_text="AI Answer")
+    rules_first_settings = _make_settings(auto_reply_mode="rules_first")
+    service = AIReplyService(rules_first_settings, provider=provider)
+
+    greeting = await service.generate_reply(chat_id=1, user_text="Hi there")
+    assert "namaste" in greeting.lower()
+    assert provider.calls == []
+
+    ai_reply = await service.generate_reply(chat_id=1, user_text="Explain gravity")
+    assert ai_reply == "AI Answer"
+    assert len(provider.calls) == 1
+
+    rules_only_settings = Settings.from_env(
+        {"TELEGRAM_BOT_TOKEN": "tok", "AUTO_REPLY_MODE": "rules_only"},
+        load_file=False,
+    )
+    rules_only_service = AIReplyService(rules_only_settings)
+    assert "swagat" in (await rules_only_service.generate_reply(chat_id=2, user_text="Thanks!")).lower()
 
 
 @pytest.mark.asyncio

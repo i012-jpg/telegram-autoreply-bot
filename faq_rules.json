@@ -1,0 +1,17 @@
+{
+  "default_fallback": "Abhi AI server par heavy traffic hai, lekin aapka message mil gaya hai! Kripya thodi der baad dobara poochhein ya /help dekhein.",
+  "rules": [
+    {
+      "keywords": ["hi", "hello", "hey", "hii", "namaste", "salam"],
+      "reply": "Namaste! Kaise madad kar sakta hoon? Koi bhi sawaal poochhein ya photo banane ke liye /img <description> bhejein."
+    },
+    {
+      "keywords": ["thanks", "thank you", "shukriya", "dhanyawad", "thx"],
+      "reply": "Aapka swagat hai! Agar aur koi help chahiye to zaroor batayein."
+    },
+    {
+      "keywords": ["bye", "goodbye", "alvida"],
+      "reply": "Alvida! Zaroorat ho to kabhi bhi message karein."
+    }
+  ]
+}

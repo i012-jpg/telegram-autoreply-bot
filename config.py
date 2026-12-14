@@ -63,6 +63,10 @@ class Settings:
     openai_api_keys: tuple[str, ...] = field(default_factory=tuple)
     openai_model: str = "gpt-4o-mini"
     openai_base_url: str | None = None
+    ollama_base_url: str | None = None
+    ollama_model: str = "qwen2.5:3b"
+    auto_reply_mode: str = "fallback"  # "fallback", "rules_first", or "rules_only"
+    faq_rules_path: str = "faq_rules.json"
     enable_image_generation: bool = True
     pollinations_api_key: str | None = None
     huggingface_api_key: str | None = None
@@ -81,6 +85,8 @@ class Settings:
 
     def get_provider_keys(self, provider_name: str) -> tuple[str, ...]:
         """Return all configured API keys for a text provider in order."""
+        if provider_name == "ollama":
+            return ("ollama",) if self.ollama_base_url else ()
         mapping = {
             "gemini": (self.gemini_api_key, self.gemini_api_keys),
             "groq": (self.groq_api_key, self.groq_api_keys),
@@ -102,23 +108,33 @@ class Settings:
             raise ValueError("TELEGRAM_BOT_TOKEN is required. Get one from @BotFather on Telegram.")
 
         provider = (source.get("AI_PROVIDER") or "gemini").strip().lower()
-        if provider not in {"gemini", "groq", "openrouter", "openai"}:
-            raise ValueError("AI_PROVIDER must be 'gemini', 'groq', 'openrouter', or 'openai'.")
+        if provider not in {"gemini", "groq", "openrouter", "openai", "ollama"}:
+            raise ValueError("AI_PROVIDER must be 'gemini', 'groq', 'openrouter', 'openai', or 'ollama'.")
+
+        auto_reply_mode = (source.get("AUTO_REPLY_MODE") or "fallback").strip().lower()
+        if auto_reply_mode not in {"fallback", "rules_first", "rules_only"}:
+            raise ValueError("AUTO_REPLY_MODE must be 'fallback', 'rules_first', or 'rules_only'.")
 
         gemini_keys = _parse_key_tuple(source.get("GEMINI_API_KEY"), source.get("GEMINI_API_KEYS"))
         groq_keys = _parse_key_tuple(source.get("GROQ_API_KEY"), source.get("GROQ_API_KEYS"))
         openrouter_keys = _parse_key_tuple(source.get("OPENROUTER_API_KEY"), source.get("OPENROUTER_API_KEYS"))
         openai_keys = _parse_key_tuple(source.get("OPENAI_API_KEY"), source.get("OPENAI_API_KEYS"))
+        ollama_base_url = (source.get("OLLAMA_BASE_URL") or "").strip().rstrip("/") or None
 
-        required_by_provider = {
-            "gemini": ("GEMINI_API_KEY", gemini_keys),
-            "groq": ("GROQ_API_KEY", groq_keys),
-            "openrouter": ("OPENROUTER_API_KEY", openrouter_keys),
-            "openai": ("OPENAI_API_KEY", openai_keys),
-        }
-        env_var_name, active_keys = required_by_provider[provider]
-        if not active_keys:
-            raise ValueError(f"{env_var_name} is required when AI_PROVIDER={provider}.")
+        if auto_reply_mode != "rules_only":
+            if provider == "ollama":
+                if not ollama_base_url:
+                    raise ValueError("OLLAMA_BASE_URL is required when AI_PROVIDER=ollama.")
+            else:
+                required_by_provider = {
+                    "gemini": ("GEMINI_API_KEY", gemini_keys),
+                    "groq": ("GROQ_API_KEY", groq_keys),
+                    "openrouter": ("OPENROUTER_API_KEY", openrouter_keys),
+                    "openai": ("OPENAI_API_KEY", openai_keys),
+                }
+                env_var_name, active_keys = required_by_provider[provider]
+                if not active_keys:
+                    raise ValueError(f"{env_var_name} is required when AI_PROVIDER={provider}.")
 
         max_history = int(source.get("MAX_HISTORY_MESSAGES") or 10)
         if max_history < 0:
@@ -151,6 +167,10 @@ class Settings:
             openai_api_keys=openai_keys,
             openai_model=(source.get("OPENAI_MODEL") or "gpt-4o-mini").strip(),
             openai_base_url=(source.get("OPENAI_BASE_URL") or "").strip() or None,
+            ollama_base_url=ollama_base_url,
+            ollama_model=(source.get("OLLAMA_MODEL") or "qwen2.5:3b").strip(),
+            auto_reply_mode=auto_reply_mode,
+            faq_rules_path=(source.get("FAQ_RULES_PATH") or "faq_rules.json").strip(),
             enable_image_generation=_parse_bool(source.get("ENABLE_IMAGE_GENERATION"), default=True),
             pollinations_api_key=(source.get("POLLINATIONS_API_KEY") or "").strip() or None,
             huggingface_api_key=(source.get("HUGGINGFACE_API_KEY") or "").strip() or None,

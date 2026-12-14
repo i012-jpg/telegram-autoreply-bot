@@ -9,10 +9,11 @@ from dataclasses import dataclass
 from typing import Protocol, Sequence
 
 from config import Settings
+from rules_service import RuleBasedReplyService
 
 GROQ_BASE_URL = "https://api.groq.com/openai/v1"
 OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
-FALLBACK_ORDER = ("gemini", "groq", "openrouter", "openai")
+FALLBACK_ORDER = ("gemini", "groq", "openrouter", "openai", "ollama")
 
 logger = logging.getLogger(__name__)
 
@@ -101,6 +102,11 @@ def _build_provider_instance(settings: Settings, name: str, api_key: str) -> Rep
             model_name=settings.openai_model,
             base_url=settings.openai_base_url,
         )
+    if name == "ollama" and settings.ollama_base_url:
+        base_url = settings.ollama_base_url
+        if not base_url.endswith("/v1"):
+            base_url = f"{base_url}/v1"
+        return OpenAIProvider(api_key=api_key, model_name=settings.ollama_model, base_url=base_url)
     raise ValueError(f"Unsupported AI provider: {name}")
 
 
@@ -145,27 +151,38 @@ class AIReplyService:
         settings: Settings,
         provider: ReplyProvider | None = None,
         fallback_providers: Sequence[ReplyProvider] | None = None,
+        rules_service: RuleBasedReplyService | None = None,
     ) -> None:
         self._settings = settings
-        self._provider = provider or create_provider(settings)
-        if fallback_providers is not None:
-            self._fallback_providers = list(fallback_providers)
-            self._fallback_names = [p.model_name for p in self._fallback_providers]
-        elif provider is None:
-            named = create_named_fallback_providers(settings)
-            self._fallback_providers = [p for _, p in named]
-            self._fallback_names = [name for name, _ in named]
+        self._rules_service = rules_service or RuleBasedReplyService(settings.faq_rules_path)
+        if settings.auto_reply_mode == "rules_only" and provider is None:
+            self._provider: ReplyProvider | None = None
+            self._fallback_providers: list[ReplyProvider] = []
+            self._fallback_names: list[str] = []
         else:
-            self._fallback_providers = []
-            self._fallback_names = []
+            self._provider = provider or create_provider(settings)
+            if fallback_providers is not None:
+                self._fallback_providers = list(fallback_providers)
+                self._fallback_names = [p.model_name for p in self._fallback_providers]
+            elif provider is None:
+                named = create_named_fallback_providers(settings)
+                self._fallback_providers = [p for _, p in named]
+                self._fallback_names = [name for name, _ in named]
+            else:
+                self._fallback_providers = []
+                self._fallback_names = []
         self._history: dict[int, deque[ChatMessage]] = {}
 
     @property
     def provider_name(self) -> str:
+        if self._settings.auto_reply_mode == "rules_only":
+            return "rules_only"
         return self._settings.ai_provider
 
     @property
     def model_name(self) -> str:
+        if self._provider is None:
+            return "faq-rules"
         return self._provider.model_name
 
     @property
@@ -195,11 +212,24 @@ class AIReplyService:
         if not cleaned:
             return "Please send a text message so I can reply."
 
+        if self._settings.auto_reply_mode == "rules_only":
+            reply = self._rules_service.get_fallback_reply(cleaned)
+            self._append_message(chat_id, "user", cleaned)
+            self._append_message(chat_id, "assistant", reply)
+            return reply
+
+        if self._settings.auto_reply_mode == "rules_first":
+            matched = self._rules_service.match_rule(cleaned)
+            if matched is not None:
+                self._append_message(chat_id, "user", cleaned)
+                self._append_message(chat_id, "assistant", matched)
+                return matched
+
         history = self.get_history(chat_id)
         messages = [*history, ChatMessage(role="user", content=cleaned)]
 
         reply: str | None = None
-        candidates = [self._provider, *self._fallback_providers]
+        candidates = [c for c in (self._provider, *self._fallback_providers) if c is not None]
         for idx, candidate in enumerate(candidates):
             try:
                 reply = await asyncio.to_thread(
@@ -218,7 +248,7 @@ class AIReplyService:
                 )
 
         if reply is None:
-            return "Sorry, I ran into a temporary issue generating a reply. Please try again in a moment."
+            return self._rules_service.get_fallback_reply(cleaned)
 
         self._append_message(chat_id, "user", cleaned)
         self._append_message(chat_id, "assistant", reply)
