@@ -8,15 +8,17 @@ import pytest
 from starlette.testclient import TestClient
 from telegram.constants import ChatType
 
-from ai_service import AIReplyService, ChatMessage, create_fallback_providers
+from ai_service import AIReplyService, ChatMessage, create_fallback_providers, create_named_fallback_providers
 from bot import (
     TelegramAutoReplyBot,
     create_webhook_app,
+    extract_image_prompt,
     extract_prompt_for_chat,
     normalize_webhook_secret,
     split_message,
 )
 from config import Settings
+from image_service import ImageGenerationService
 
 
 class FakeProvider:
@@ -298,11 +300,105 @@ def test_create_fallback_providers_orders_groq_then_openai() -> None:
     settings = _make_settings(
         ai_provider="gemini",
         gemini_api_key="g-key",
+        gemini_api_keys=("g-key", "g-key-2"),
         groq_api_key="groq-key",
+        openrouter_api_key="or-key",
         openai_api_key="oa-key",
     )
-    fallbacks = create_fallback_providers(settings)
-    assert [provider.model_name for provider in fallbacks] == [
-        "openai/gpt-oss-120b",
-        "gpt-4o-mini",
+    named = create_named_fallback_providers(settings)
+    assert [(name, provider.model_name) for name, provider in named] == [
+        ("gemini", "gemini-3.5-flash-lite"),
+        ("groq", "openai/gpt-oss-120b"),
+        ("openrouter", "openrouter/free"),
+        ("openai", "gpt-4o-mini"),
     ]
+
+
+def test_extract_image_prompt_matches_explicit_requests_only() -> None:
+    assert extract_image_prompt("generate image of a sunset over Delhi") == "a sunset over Delhi"
+    assert extract_image_prompt("draw a cyberpunk rickshaw") == "cyberpunk rickshaw"
+    assert extract_image_prompt("image banao ek cute billi") == "ek cute billi"
+    assert extract_image_prompt("photo bana do mountain ki") == "mountain ki"
+    assert extract_image_prompt("Kya tum image generate kar sakte ho?") is None
+    assert extract_image_prompt("How is the weather today?") is None
+
+
+@pytest.mark.asyncio
+async def test_image_generation_service_falls_back_on_failure() -> None:
+    class FailingImgProvider:
+        name = "broken"
+
+        def generate(self, prompt: str) -> bytes:
+            raise RuntimeError("rate limited")
+
+    class WorkingImgProvider:
+        name = "backup"
+
+        def generate(self, prompt: str) -> bytes:
+            return b"JPEGDATA:" + prompt.encode("utf-8")
+
+    service = ImageGenerationService(
+        _make_settings(),
+        providers=[FailingImgProvider(), WorkingImgProvider()],
+    )
+    data = await service.generate_image("cute cat")
+    assert data == b"JPEGDATA:cute cat"
+
+
+@pytest.mark.asyncio
+async def test_bot_handles_img_command_and_natural_image_prompt() -> None:
+    class FakeImageService:
+        async def generate_image(self, prompt: str) -> bytes:
+            return b"IMG:" + prompt.encode("utf-8")
+
+    settings = _make_settings()
+    ai_service = AIReplyService(settings, provider=FakeProvider())
+    bot = TelegramAutoReplyBot(
+        settings=settings,
+        ai_service=ai_service,
+        image_service=FakeImageService(),  # type: ignore[arg-type]
+        clock=lambda: 100.0,
+    )
+
+    photos: list[tuple[bytes, str]] = []
+    texts: list[str] = []
+    actions: list[str] = []
+
+    class DummyMessage:
+        def __init__(self, text: str) -> None:
+            self.text = text
+            self.chat = SimpleNamespace(id=12, type=ChatType.PRIVATE)
+            self.reply_to_message = None
+
+        async def reply_photo(self, photo, caption: str = "") -> None:
+            photos.append((photo.read(), caption))
+
+        async def reply_text(self, text: str) -> None:
+            texts.append(text)
+
+    class DummyBot:
+        id = 1
+        username = "mybot"
+
+        async def send_chat_action(self, chat_id: int, action: str) -> None:
+            actions.append(action)
+
+    context = SimpleNamespace(bot=DummyBot(), args=["neon", "city"])
+    msg1 = DummyMessage("/img neon city")
+    update1 = SimpleNamespace(
+        effective_message=msg1,
+        effective_chat=msg1.chat,
+        effective_user=SimpleNamespace(id=12, is_bot=False),
+    )
+    await bot.image_command(update1, context)  # type: ignore[arg-type]
+    assert photos[-1] == (b"IMG:neon city", "neon city")
+
+    msg2 = DummyMessage("image banao ek cute dog")
+    update2 = SimpleNamespace(
+        effective_message=msg2,
+        effective_chat=msg2.chat,
+        effective_user=SimpleNamespace(id=12, is_bot=False),
+    )
+    await bot.handle_text_message(update2, context)  # type: ignore[arg-type]
+    assert photos[-1] == (b"IMG:ek cute dog", "ek cute dog")
+    assert texts == []

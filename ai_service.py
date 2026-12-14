@@ -11,7 +11,8 @@ from typing import Protocol, Sequence
 from config import Settings
 
 GROQ_BASE_URL = "https://api.groq.com/openai/v1"
-FALLBACK_ORDER = ("gemini", "groq", "openai")
+OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
+FALLBACK_ORDER = ("gemini", "groq", "openrouter", "openai")
 
 logger = logging.getLogger(__name__)
 
@@ -82,46 +83,56 @@ class OpenAIProvider:
         return text or "I couldn't generate a response right now. Please try again."
 
 
-def _build_provider_by_name(settings: Settings, name: str) -> ReplyProvider | None:
-    """Build a provider instance by name if its credentials are configured."""
-    if name == "gemini" and settings.gemini_api_key:
-        return GeminiProvider(api_key=settings.gemini_api_key, model_name=settings.gemini_model)
-    if name == "groq" and settings.groq_api_key:
+def _build_provider_instance(settings: Settings, name: str, api_key: str) -> ReplyProvider:
+    """Instantiate a single provider instance for the given provider name and key."""
+    if name == "gemini":
+        return GeminiProvider(api_key=api_key, model_name=settings.gemini_model)
+    if name == "groq":
+        return OpenAIProvider(api_key=api_key, model_name=settings.groq_model, base_url=GROQ_BASE_URL)
+    if name == "openrouter":
         return OpenAIProvider(
-            api_key=settings.groq_api_key,
-            model_name=settings.groq_model,
-            base_url=GROQ_BASE_URL,
+            api_key=api_key,
+            model_name=settings.openrouter_model,
+            base_url=OPENROUTER_BASE_URL,
         )
-    if name == "openai" and settings.openai_api_key:
+    if name == "openai":
         return OpenAIProvider(
-            api_key=settings.openai_api_key,
+            api_key=api_key,
             model_name=settings.openai_model,
             base_url=settings.openai_base_url,
         )
-    return None
+    raise ValueError(f"Unsupported AI provider: {name}")
+
+
+def _build_providers_for_name(settings: Settings, name: str) -> list[ReplyProvider]:
+    """Instantiate one provider instance per configured API key for a provider."""
+    return [_build_provider_instance(settings, name, key) for key in settings.get_provider_keys(name)]
 
 
 def create_provider(settings: Settings) -> ReplyProvider:
     """Instantiate the primary configured AI provider from Settings."""
-    provider = _build_provider_by_name(settings, settings.ai_provider)
-    if provider is None:
+    providers = _build_providers_for_name(settings, settings.ai_provider)
+    if not providers:
         raise ValueError(f"Missing credentials for primary AI provider: {settings.ai_provider}")
-    return provider
+    return providers[0]
 
 
 def create_fallback_providers(settings: Settings) -> list[ReplyProvider]:
-    """Instantiate all secondary configured AI providers in fallback priority order."""
+    """Instantiate all extra keys and secondary AI providers in fallback priority order."""
     return [provider for _, provider in create_named_fallback_providers(settings)]
 
 
 def create_named_fallback_providers(settings: Settings) -> list[tuple[str, ReplyProvider]]:
-    """Instantiate secondary configured AI providers as (name, provider) pairs."""
+    """Instantiate backup key rotations and secondary AI providers as (name, provider) pairs."""
     providers: list[tuple[str, ReplyProvider]] = []
+    primary_extras = _build_providers_for_name(settings, settings.ai_provider)[1:]
+    for provider in primary_extras:
+        providers.append((settings.ai_provider, provider))
+
     for name in FALLBACK_ORDER:
         if name == settings.ai_provider:
             continue
-        provider = _build_provider_by_name(settings, name)
-        if provider is not None:
+        for provider in _build_providers_for_name(settings, name):
             providers.append((name, provider))
     return providers
 

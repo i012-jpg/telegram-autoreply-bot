@@ -13,16 +13,32 @@ services:
         value: gemini
       - key: GEMINI_API_KEY
         sync: false
+      - key: GEMINI_API_KEYS
+        sync: false
       - key: GEMINI_MODEL
         value: gemini-3.5-flash-lite
       - key: GROQ_API_KEY
         sync: false
+      - key: GROQ_API_KEYS
+        sync: false
       - key: GROQ_MODEL
         value: openai/gpt-oss-120b
+      - key: OPENROUTER_API_KEY
+        sync: false
+      - key: OPENROUTER_MODEL
+        value: openrouter/free
       - key: OPENAI_API_KEY
         sync: false
       - key: OPENAI_MODEL
         value: gpt-4o-mini
+      - key: ENABLE_IMAGE_GENERATION
+        value: "true"
+      - key: CLOUDFLARE_ACCOUNT_ID
+        sync: false
+      - key: CLOUDFLARE_API_TOKEN
+        sync: false
+      - key: HUGGINGFACE_API_KEY
+        sync: false
       - key: REPLY_IN_GROUPS
         value: "true"
       - key: MAX_HISTORY_MESSAGES

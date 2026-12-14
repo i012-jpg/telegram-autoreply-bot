@@ -6,11 +6,13 @@ A Python Telegram automation bot built with `python-telegram-bot` that automatic
 
 - **Automatic AI Replies**: Responds to private DMs automatically with context-aware replies.
 - **Smart Group Support**: In group chats (`REPLY_IN_GROUPS=true`), replies when `@mentioned` or when someone replies to the bot's message.
-- **Multi-Provider with Automatic Fallback**: Supports Google Gemini (`gemini-3.5-flash-lite`), Groq (`openai/gpt-oss-120b`, free & fast), and OpenAI (`gpt-4o-mini`), automatically falling back to backup keys if the primary provider fails.
+- **Multi-Provider + Multi-Key Rotation**: Supports Google Gemini (`gemini-3.5-flash-lite`), Groq (`openai/gpt-oss-120b`), OpenRouter (`openrouter/free`), and OpenAI (`gpt-4o-mini`), plus comma-separated backup keys (`GEMINI_API_KEYS`, `GROQ_API_KEYS`, etc.) so quota exhaustion automatically rolls over.
+- **Free AI Image Generation**: Use `/img <prompt>` or natural requests like `"image banao ..."` / `"generate image of ..."` powered by Pollinations.ai (zero API key required), with optional Cloudflare Workers AI (`FLUX.1-schnell`) and Hugging Face backups.
 - **Conversation Memory**: Remembers recent messages per chat (`MAX_HISTORY_MESSAGES`).
 - **Built-in Commands**:
   - `/start` — Welcome message
   - `/help` — Command list
+  - `/img <prompt>` — Generate an AI image
   - `/reset` — Clear chat memory
   - `/pause` — Pause auto-replies in the current chat
   - `/resume` — Resume auto-replies in the current chat

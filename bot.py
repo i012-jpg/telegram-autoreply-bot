@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from contextlib import asynccontextmanager
 import hashlib
+from io import BytesIO
 import logging
 import re
 import secrets
@@ -21,6 +22,7 @@ import uvicorn
 
 from ai_service import AIReplyService
 from config import Settings
+from image_service import ImageGenerationService
 
 TELEGRAM_MAX_MESSAGE_LENGTH = 4096
 
@@ -91,6 +93,33 @@ def extract_prompt_for_chat(
     return cleaned or "Hello!"
 
 
+IMAGE_COMMAND_PATTERNS = (
+    re.compile(
+        r"^(?:please\s+)?(?:generate|create|make)\s+(?:an?\s+)?(?:image|picture|photo|art|illustration)\s*(?:of|for|:)?\s*(.+)$",
+        re.IGNORECASE,
+    ),
+    re.compile(r"^(?:please\s+)?draw\s+(?:me\s+)?(?:an?\s+)?(.+)$", re.IGNORECASE),
+    re.compile(
+        r"^(?:ek\s+)?(?:image|photo|picture|pic|tasveer)\s+(?:banao|bana\s*do|generate\s*karo|generate\s*kro|create\s*karo)\s*(?:of|ki|:)?\s*(.+)$",
+        re.IGNORECASE,
+    ),
+)
+
+
+def extract_image_prompt(text: str) -> str | None:
+    """Extract an image generation prompt if the text explicitly requests generating an image."""
+    cleaned = text.strip()
+    if not cleaned:
+        return None
+    for pattern in IMAGE_COMMAND_PATTERNS:
+        match = pattern.match(cleaned)
+        if match:
+            prompt = match.group(1).strip(" :.-")
+            if prompt:
+                return prompt
+    return None
+
+
 class TelegramAutoReplyBot:
     """Coordinates Telegram updates, access/cooldown guards, and AI auto-replies."""
 
@@ -98,10 +127,12 @@ class TelegramAutoReplyBot:
         self,
         settings: Settings,
         ai_service: AIReplyService,
+        image_service: ImageGenerationService | None = None,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self.settings = settings
         self.ai_service = ai_service
+        self.image_service = image_service or ImageGenerationService(settings)
         self._clock = clock
         self._paused_chats: set[int] = set()
         self._last_user_reply: dict[int, float] = {}
@@ -136,6 +167,7 @@ class TelegramAutoReplyBot:
             "Namaste! Main aapka AI Auto-Reply Bot hoon.\n"
             "Bas koi bhi message bhejiye aur main turant reply dunga.\n\n"
             "Commands:\n"
+            "/img <prompt> - AI se free image banayein\n"
             "/help - Sabhi commands dekhein\n"
             "/reset - Chat memory clear karein\n"
             "/pause - Auto-reply pause karein\n"
@@ -148,10 +180,12 @@ class TelegramAutoReplyBot:
         await update.effective_message.reply_text(
             "Available commands:\n"
             "/start - Welcome message\n"
+            "/img <prompt> - Generate an AI image (e.g. /img sunset over mountains)\n"
             "/reset - Clear recent conversation memory for this chat\n"
             "/pause - Pause automatic replies in this chat\n"
             "/resume - Resume automatic replies in this chat\n\n"
-            "Tip: Group chats mein mujhe @mention karein ya mere message par reply karein."
+            "Tip: Chat mein 'image banao ...' ya 'generate image of ...' likh kar bhi photo banwa sakte hain.\n"
+            "Group chats mein mujhe @mention karein ya mere message par reply karein."
         )
 
     async def reset_command(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
@@ -177,6 +211,51 @@ class TelegramAutoReplyBot:
             return
         self._paused_chats.discard(update.effective_chat.id)
         await update.effective_message.reply_text("Auto-reply resumed for this chat.")
+
+    async def _send_generated_image(
+        self,
+        message: Message,
+        chat_id: int,
+        context: ContextTypes.DEFAULT_TYPE,
+        prompt: str,
+    ) -> None:
+        await context.bot.send_chat_action(chat_id=chat_id, action=ChatAction.UPLOAD_PHOTO)
+        try:
+            image_bytes = await self.image_service.generate_image(prompt)
+        except Exception:
+            logger.exception("Image generation failed for chat %s", chat_id)
+            await message.reply_text("Sorry, abhi image generate nahi ho payi. Thodi der baad dobara try karein.")
+            return
+
+        photo_file = BytesIO(image_bytes)
+        photo_file.name = "generated.jpg"
+        await message.reply_photo(photo=photo_file, caption=prompt[:1000])
+
+    async def image_command(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        message = update.effective_message
+        chat = update.effective_chat
+        user = update.effective_user
+        if not message or not chat:
+            return
+        if not self.is_user_allowed(user.id if user else None):
+            return
+        if not self.settings.enable_image_generation:
+            await message.reply_text("Image generation is currently disabled.")
+            return
+
+        args = getattr(context, "args", None) or []
+        prompt = " ".join(args).strip()
+        if not prompt and message.text:
+            prompt = re.sub(r"^/img(?:@\w+)?\s*", "", message.text.strip(), flags=re.IGNORECASE).strip()
+
+        if not prompt:
+            await message.reply_text("Usage: /img <description>\nExample: /img cute robot in Delhi")
+            return
+
+        if not self._check_and_update_cooldown(user.id if user else None):
+            return
+
+        await self._send_generated_image(message=message, chat_id=chat.id, context=context, prompt=prompt)
 
     async def handle_text_message(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         message = update.effective_message
@@ -205,6 +284,17 @@ class TelegramAutoReplyBot:
         if not self._check_and_update_cooldown(user.id if user else None):
             return
 
+        if self.settings.enable_image_generation:
+            image_prompt = extract_image_prompt(prompt)
+            if image_prompt is not None:
+                await self._send_generated_image(
+                    message=message,
+                    chat_id=chat.id,
+                    context=context,
+                    prompt=image_prompt,
+                )
+                return
+
         await context.bot.send_chat_action(chat_id=chat.id, action=ChatAction.TYPING)
         reply = await self.ai_service.generate_reply(chat_id=chat.id, user_text=prompt)
         for chunk in split_message(reply):
@@ -215,6 +305,7 @@ class TelegramAutoReplyBot:
         app = ApplicationBuilder().token(self.settings.telegram_bot_token).build()
         app.add_handler(CommandHandler("start", self.start_command))
         app.add_handler(CommandHandler("help", self.help_command))
+        app.add_handler(CommandHandler("img", self.image_command))
         app.add_handler(CommandHandler("reset", self.reset_command))
         app.add_handler(CommandHandler("pause", self.pause_command))
         app.add_handler(CommandHandler("resume", self.resume_command))
