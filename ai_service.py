@@ -14,7 +14,8 @@ from rules_service import RuleBasedReplyService
 
 GROQ_BASE_URL = "https://api.groq.com/openai/v1"
 OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"
-FALLBACK_ORDER = ("gemini", "groq", "openrouter", "openai", "ollama")
+MISTRAL_BASE_URL = "https://api.mistral.ai/v1"
+FALLBACK_ORDER = ("gemini", "groq", "openrouter", "mistral", "openai", "ollama")
 
 logger = logging.getLogger(__name__)
 
@@ -140,6 +141,12 @@ def _build_provider_instance(settings: Settings, name: str, api_key: str) -> Rep
             api_key=api_key,
             model_name=settings.openrouter_model,
             base_url=OPENROUTER_BASE_URL,
+        )
+    if name == "mistral":
+        return OpenAIProvider(
+            api_key=api_key,
+            model_name=settings.mistral_model,
+            base_url=MISTRAL_BASE_URL,
         )
     if name == "openai":
         return OpenAIProvider(

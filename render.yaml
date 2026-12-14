@@ -29,6 +29,10 @@ services:
         sync: false
       - key: OPENROUTER_MODEL
         value: openrouter/free
+      - key: MISTRAL_API_KEY
+        sync: false
+      - key: MISTRAL_MODEL
+        value: mistral-small-latest
       - key: OPENAI_API_KEY
         sync: false
       - key: OPENAI_MODEL

@@ -6,7 +6,7 @@ A Python Telegram automation bot built with `python-telegram-bot` that automatic
 
 - **Automatic AI Replies**: Responds to private DMs automatically with context-aware replies.
 - **Smart Group Support**: In group chats (`REPLY_IN_GROUPS=true`), replies when `@mentioned` or when someone replies to the bot's message.
-- **Multi-Provider + Multi-Key Rotation**: Supports Google Gemini (`gemini-3.5-flash-lite`), Groq (`openai/gpt-oss-120b`), OpenRouter (`openrouter/free`), OpenAI (`gpt-4o-mini`), and local **Ollama** (`OLLAMA_BASE_URL`), plus comma-separated backup keys (`GEMINI_API_KEYS`, `GROQ_API_KEYS`, etc.).
+- **Multi-Provider + Multi-Key Rotation**: Supports Google Gemini (`gemini-3.5-flash-lite`), Groq (`openai/gpt-oss-120b`), OpenRouter (`openrouter/free`), Mistral (`mistral-small-latest`), OpenAI (`gpt-4o-mini`), and local **Ollama** (`OLLAMA_BASE_URL`), plus comma-separated backup keys (`GEMINI_API_KEYS`, `GROQ_API_KEYS`, etc.).
 - **Unlimited FAQ/Keyword Fallback (`faq_rules.json`)**: If all AI API quotas run out (or when `AUTO_REPLY_MODE=rules_first` / `rules_only`), local keyword rules ensure the bot never stops replying.
 - **Free AI Image Generation**: Use `/img <prompt>` or natural requests like `"image banao ..."` / `"generate image of ..."` powered by Pollinations.ai (zero API key required), with optional Cloudflare Workers AI (`FLUX.1-schnell`) and Hugging Face backups.
 - **Vision & Voice Support**: Send any **photo** (analyzed via Gemini Vision) or **voice note** (transcribed via Groq `whisper-large-v3-turbo`) and receive an automatic smart reply.

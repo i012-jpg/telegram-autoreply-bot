@@ -328,6 +328,7 @@ def test_create_fallback_providers_orders_groq_then_openai() -> None:
         gemini_api_keys=("g-key", "g-key-2"),
         groq_api_key="groq-key",
         openrouter_api_key="or-key",
+        mistral_api_key="m-key",
         openai_api_key="oa-key",
     )
     named = create_named_fallback_providers(settings)
@@ -335,6 +336,7 @@ def test_create_fallback_providers_orders_groq_then_openai() -> None:
         ("gemini", "gemini-3.5-flash-lite"),
         ("groq", "openai/gpt-oss-120b"),
         ("openrouter", "openrouter/free"),
+        ("mistral", "mistral-small-latest"),
         ("openai", "gpt-4o-mini"),
     ]
 

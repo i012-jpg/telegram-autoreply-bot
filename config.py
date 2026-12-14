@@ -59,6 +59,9 @@ class Settings:
     openrouter_api_key: str | None = None
     openrouter_api_keys: tuple[str, ...] = field(default_factory=tuple)
     openrouter_model: str = "openrouter/free"
+    mistral_api_key: str | None = None
+    mistral_api_keys: tuple[str, ...] = field(default_factory=tuple)
+    mistral_model: str = "mistral-small-latest"
     openai_api_key: str | None = None
     openai_api_keys: tuple[str, ...] = field(default_factory=tuple)
     openai_model: str = "gpt-4o-mini"
@@ -91,6 +94,7 @@ class Settings:
             "gemini": (self.gemini_api_key, self.gemini_api_keys),
             "groq": (self.groq_api_key, self.groq_api_keys),
             "openrouter": (self.openrouter_api_key, self.openrouter_api_keys),
+            "mistral": (self.mistral_api_key, self.mistral_api_keys),
             "openai": (self.openai_api_key, self.openai_api_keys),
         }
         single, multi = mapping.get(provider_name, (None, ()))
@@ -108,8 +112,8 @@ class Settings:
             raise ValueError("TELEGRAM_BOT_TOKEN is required. Get one from @BotFather on Telegram.")
 
         provider = (source.get("AI_PROVIDER") or "gemini").strip().lower()
-        if provider not in {"gemini", "groq", "openrouter", "openai", "ollama"}:
-            raise ValueError("AI_PROVIDER must be 'gemini', 'groq', 'openrouter', 'openai', or 'ollama'.")
+        if provider not in {"gemini", "groq", "openrouter", "mistral", "openai", "ollama"}:
+            raise ValueError("AI_PROVIDER must be 'gemini', 'groq', 'openrouter', 'mistral', 'openai', or 'ollama'.")
 
         auto_reply_mode = (source.get("AUTO_REPLY_MODE") or "fallback").strip().lower()
         if auto_reply_mode not in {"fallback", "rules_first", "rules_only"}:
@@ -118,6 +122,7 @@ class Settings:
         gemini_keys = _parse_key_tuple(source.get("GEMINI_API_KEY"), source.get("GEMINI_API_KEYS"))
         groq_keys = _parse_key_tuple(source.get("GROQ_API_KEY"), source.get("GROQ_API_KEYS"))
         openrouter_keys = _parse_key_tuple(source.get("OPENROUTER_API_KEY"), source.get("OPENROUTER_API_KEYS"))
+        mistral_keys = _parse_key_tuple(source.get("MISTRAL_API_KEY"), source.get("MISTRAL_API_KEYS"))
         openai_keys = _parse_key_tuple(source.get("OPENAI_API_KEY"), source.get("OPENAI_API_KEYS"))
         ollama_base_url = (source.get("OLLAMA_BASE_URL") or "").strip().rstrip("/") or None
 
@@ -130,6 +135,7 @@ class Settings:
                     "gemini": ("GEMINI_API_KEY", gemini_keys),
                     "groq": ("GROQ_API_KEY", groq_keys),
                     "openrouter": ("OPENROUTER_API_KEY", openrouter_keys),
+                    "mistral": ("MISTRAL_API_KEY", mistral_keys),
                     "openai": ("OPENAI_API_KEY", openai_keys),
                 }
                 env_var_name, active_keys = required_by_provider[provider]
@@ -163,6 +169,9 @@ class Settings:
             openrouter_api_key=openrouter_keys[0] if openrouter_keys else None,
             openrouter_api_keys=openrouter_keys,
             openrouter_model=(source.get("OPENROUTER_MODEL") or "openrouter/free").strip(),
+            mistral_api_key=mistral_keys[0] if mistral_keys else None,
+            mistral_api_keys=mistral_keys,
+            mistral_model=(source.get("MISTRAL_MODEL") or "mistral-small-latest").strip(),
             openai_api_key=openai_keys[0] if openai_keys else None,
             openai_api_keys=openai_keys,
             openai_model=(source.get("OPENAI_MODEL") or "gpt-4o-mini").strip(),
