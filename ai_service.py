@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import asyncio
-import logging
 from collections import deque
 from dataclasses import dataclass
+from io import BytesIO
+import logging
 from typing import Protocol, Sequence
 
 from config import Settings
@@ -62,6 +63,32 @@ class GeminiProvider:
         text = (response.text or "").strip()
         return text or "I couldn't generate a response right now. Please try again."
 
+    def generate_with_image(
+        self,
+        system_prompt: str,
+        prompt: str,
+        image_bytes: bytes,
+        mime_type: str = "image/jpeg",
+    ) -> str:
+        from google.genai import types
+
+        contents = [
+            types.Content(
+                role="user",
+                parts=[
+                    types.Part.from_bytes(data=image_bytes, mime_type=mime_type),
+                    types.Part.from_text(text=prompt),
+                ],
+            )
+        ]
+        response = self._client.models.generate_content(
+            model=self.model_name,
+            contents=contents,
+            config=types.GenerateContentConfig(system_instruction=system_prompt),
+        )
+        text = (response.text or "").strip()
+        return text or "I couldn't analyze this image right now. Please try again."
+
 
 class OpenAIProvider:
     """OpenAI (or OpenAI-compatible) backend."""
@@ -82,6 +109,24 @@ class OpenAIProvider:
         content = response.choices[0].message.content if response.choices else None
         text = (content or "").strip()
         return text or "I couldn't generate a response right now. Please try again."
+
+    def transcribe_audio(
+        self,
+        audio_bytes: bytes,
+        filename: str = "voice.ogg",
+        mime_type: str = "audio/ogg",
+        whisper_model: str = "whisper-large-v3-turbo",
+    ) -> str:
+        audio_file = BytesIO(audio_bytes)
+        audio_file.name = filename
+        result = self._client.audio.transcriptions.create(
+            model=whisper_model,
+            file=(filename, audio_file, mime_type),
+        )
+        text = (getattr(result, "text", None) or "").strip()
+        if not text:
+            raise RuntimeError("Empty transcription returned.")
+        return text
 
 
 def _build_provider_instance(settings: Settings, name: str, api_key: str) -> ReplyProvider:
@@ -253,3 +298,66 @@ class AIReplyService:
         self._append_message(chat_id, "user", cleaned)
         self._append_message(chat_id, "assistant", reply)
         return reply
+
+    async def generate_image_reply(
+        self,
+        chat_id: int,
+        prompt: str,
+        image_bytes: bytes,
+        mime_type: str = "image/jpeg",
+    ) -> str:
+        """Analyze an image with vision-capable providers and store context in chat history."""
+        cleaned = prompt.strip() or (
+            "Describe this image concisely and helpfully in the user's language (English, Hindi, or Hinglish)."
+        )
+        candidates = [
+            c
+            for c in (self._provider, *self._fallback_providers)
+            if c is not None and hasattr(c, "generate_with_image")
+        ]
+        for candidate in candidates:
+            try:
+                reply = await asyncio.to_thread(
+                    candidate.generate_with_image,
+                    self._settings.system_prompt,
+                    cleaned,
+                    image_bytes,
+                    mime_type,
+                )
+                self._append_message(chat_id, "user", f"[Photo] {cleaned}")
+                self._append_message(chat_id, "assistant", reply)
+                return reply
+            except Exception:
+                logger.exception("Vision provider (%s) failed for chat %s", candidate.model_name, chat_id)
+
+        return "Sorry, abhi main yeh photo analyze nahi kar paya. Kripya thodi der baad try karein."
+
+    async def transcribe_voice(
+        self,
+        audio_bytes: bytes,
+        filename: str = "voice.ogg",
+        mime_type: str = "audio/ogg",
+    ) -> str | None:
+        """Transcribe a voice/audio message using Groq Whisper (or OpenAI Whisper fallback)."""
+        transcribers: list[tuple[OpenAIProvider, str]] = []
+        for key in self._settings.get_provider_keys("groq"):
+            transcribers.append(
+                (OpenAIProvider(api_key=key, model_name="whisper-large-v3-turbo", base_url=GROQ_BASE_URL), "whisper-large-v3-turbo")
+            )
+        for key in self._settings.get_provider_keys("openai"):
+            transcribers.append(
+                (OpenAIProvider(api_key=key, model_name="whisper-1", base_url=self._settings.openai_base_url), "whisper-1")
+            )
+
+        for provider, model_name in transcribers:
+            try:
+                return await asyncio.to_thread(
+                    provider.transcribe_audio,
+                    audio_bytes,
+                    filename,
+                    mime_type,
+                    model_name,
+                )
+            except Exception:
+                logger.exception("Voice transcription failed with %s", model_name)
+        return None

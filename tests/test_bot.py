@@ -427,3 +427,114 @@ async def test_bot_handles_img_command_and_natural_image_prompt() -> None:
     await bot.handle_text_message(update2, context)  # type: ignore[arg-type]
     assert photos[-1] == (b"IMG:ek cute dog", "ek cute dog")
     assert texts == []
+
+
+@pytest.mark.asyncio
+async def test_bot_handles_photo_voice_and_start_buttons() -> None:
+    class VisionVoiceProvider(FakeProvider):
+        def generate_with_image(
+            self,
+            system_prompt: str,
+            prompt: str,
+            image_bytes: bytes,
+            mime_type: str = "image/jpeg",
+        ) -> str:
+            return f"Vision({len(image_bytes)}): {prompt}"
+
+    settings = _make_settings()
+    provider = VisionVoiceProvider(reply_text="Voice reply ok")
+    ai_service = AIReplyService(settings, provider=provider)
+    ai_service.transcribe_voice = AsyncMock(return_value="Mera voice test")  # type: ignore[method-assign]
+    bot = TelegramAutoReplyBot(settings=settings, ai_service=ai_service, clock=lambda: 100.0)
+
+    replies: list[str] = []
+    markups: list[object] = []
+
+    class DummyFile:
+        def __init__(self, payload: bytes) -> None:
+            self._payload = payload
+
+        async def download_as_bytearray(self) -> bytearray:
+            return bytearray(self._payload)
+
+    class DummyMedia:
+        def __init__(self, payload: bytes, mime_type: str = "audio/ogg") -> None:
+            self._payload = payload
+            self.mime_type = mime_type
+
+        async def get_file(self) -> DummyFile:
+            return DummyFile(self._payload)
+
+    class DummyMessage:
+        def __init__(self, caption: str | None = None, photo=None, voice=None) -> None:
+            self.text = None
+            self.caption = caption
+            self.photo = photo
+            self.voice = voice
+            self.audio = None
+            self.chat = SimpleNamespace(id=55, type=ChatType.PRIVATE)
+            self.reply_to_message = None
+
+        async def reply_text(self, text: str, reply_markup=None) -> None:
+            replies.append(text)
+            if reply_markup is not None:
+                markups.append(reply_markup)
+
+    class DummyBot:
+        id = 1
+        username = "mybot"
+
+        async def send_chat_action(self, chat_id: int, action: str) -> None:
+            return None
+
+    context = SimpleNamespace(bot=DummyBot())
+
+    # /start sends inline keyboard
+    start_msg = DummyMessage()
+    await bot.start_command(
+        SimpleNamespace(
+            effective_message=start_msg,
+            effective_chat=start_msg.chat,
+            effective_user=SimpleNamespace(id=55, is_bot=False),
+        ),
+        context,  # type: ignore[arg-type]
+    )
+    assert len(markups) == 1
+
+    # Photo message triggers Vision reply
+    photo_msg = DummyMessage(caption="Isme kya hai?", photo=[DummyMedia(b"JPEG123")])
+    await bot.handle_photo_message(
+        SimpleNamespace(
+            effective_message=photo_msg,
+            effective_chat=photo_msg.chat,
+            effective_user=SimpleNamespace(id=55, is_bot=False),
+        ),
+        context,  # type: ignore[arg-type]
+    )
+    assert replies[-1] == "Vision(7): Isme kya hai?"
+
+    # Voice message triggers transcription + text AI reply
+    voice_msg = DummyMessage(voice=DummyMedia(b"OGGDATA"))
+    await bot.handle_voice_message(
+        SimpleNamespace(
+            effective_message=voice_msg,
+            effective_chat=voice_msg.chat,
+            effective_user=SimpleNamespace(id=55, is_bot=False),
+        ),
+        context,  # type: ignore[arg-type]
+    )
+    assert replies[-1] == "Voice reply ok"
+    assert provider.calls[-1][1][-1].content == "Mera voice test"
+
+    # Inline callback button triggers reply
+    cb_msg = DummyMessage()
+    query = SimpleNamespace(data="action_img", message=cb_msg, answer=AsyncMock())
+    await bot.button_callback(
+        SimpleNamespace(
+            callback_query=query,
+            effective_chat=cb_msg.chat,
+            effective_user=SimpleNamespace(id=55, is_bot=False),
+        ),
+        context,  # type: ignore[arg-type]
+    )
+    assert "/img" in replies[-1]

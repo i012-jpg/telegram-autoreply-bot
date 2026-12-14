@@ -9,6 +9,8 @@ A Python Telegram automation bot built with `python-telegram-bot` that automatic
 - **Multi-Provider + Multi-Key Rotation**: Supports Google Gemini (`gemini-3.5-flash-lite`), Groq (`openai/gpt-oss-120b`), OpenRouter (`openrouter/free`), OpenAI (`gpt-4o-mini`), and local **Ollama** (`OLLAMA_BASE_URL`), plus comma-separated backup keys (`GEMINI_API_KEYS`, `GROQ_API_KEYS`, etc.).
 - **Unlimited FAQ/Keyword Fallback (`faq_rules.json`)**: If all AI API quotas run out (or when `AUTO_REPLY_MODE=rules_first` / `rules_only`), local keyword rules ensure the bot never stops replying.
 - **Free AI Image Generation**: Use `/img <prompt>` or natural requests like `"image banao ..."` / `"generate image of ..."` powered by Pollinations.ai (zero API key required), with optional Cloudflare Workers AI (`FLUX.1-schnell`) and Hugging Face backups.
+- **Vision & Voice Support**: Send any **photo** (analyzed via Gemini Vision) or **voice note** (transcribed via Groq `whisper-large-v3-turbo`) and receive an automatic smart reply.
+- **Interactive `/start` Menu**: Clickable inline buttons for Generate Image, Help, and Reset Chat.
 - **Conversation Memory**: Remembers recent messages per chat (`MAX_HISTORY_MESSAGES`).
 - **Built-in Commands**:
   - `/start` — Welcome message

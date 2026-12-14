@@ -15,9 +15,17 @@ from starlette.applications import Starlette
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
-from telegram import Message, Update
+from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Message, Update
 from telegram.constants import ChatAction, ChatType
-from telegram.ext import Application, ApplicationBuilder, CommandHandler, ContextTypes, MessageHandler, filters
+from telegram.ext import (
+    Application,
+    ApplicationBuilder,
+    CallbackQueryHandler,
+    CommandHandler,
+    ContextTypes,
+    MessageHandler,
+    filters,
+)
 import uvicorn
 
 from ai_service import AIReplyService
@@ -60,10 +68,12 @@ def extract_prompt_for_chat(
     bot_id: int | None,
     bot_username: str | None,
     reply_in_groups: bool,
+    raw_text: str | None = None,
+    allow_empty_private: bool = False,
 ) -> str | None:
     """Return cleaned prompt text if the bot should auto-reply to this message, else None."""
-    text = (message.text or "").strip()
-    if not text:
+    text = ((raw_text if raw_text is not None else message.text) or "").strip()
+    if not text and not allow_empty_private:
         return None
 
     chat_type = message.chat.type
@@ -82,7 +92,7 @@ def extract_prompt_for_chat(
 
     mention_pattern = None
     is_mentioned = False
-    if bot_username:
+    if bot_username and text:
         mention_pattern = re.compile(rf"@{re.escape(bot_username)}\b", re.IGNORECASE)
         is_mentioned = bool(mention_pattern.search(text))
 
@@ -90,6 +100,8 @@ def extract_prompt_for_chat(
         return None
 
     cleaned = mention_pattern.sub("", text).strip() if mention_pattern else text
+    if allow_empty_private:
+        return cleaned
     return cleaned or "Hello!"
 
 
@@ -156,6 +168,18 @@ class TelegramAutoReplyBot:
         self._last_user_reply[user_id] = now
         return True
 
+    @staticmethod
+    def _build_start_keyboard() -> InlineKeyboardMarkup:
+        return InlineKeyboardMarkup(
+            [
+                [
+                    InlineKeyboardButton("Generate Image", callback_data="action_img"),
+                    InlineKeyboardButton("Help", callback_data="action_help"),
+                ],
+                [InlineKeyboardButton("Reset Chat", callback_data="action_reset")],
+            ]
+        )
+
     async def start_command(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if not update.effective_message:
             return
@@ -165,14 +189,37 @@ class TelegramAutoReplyBot:
 
         await update.effective_message.reply_text(
             "Namaste! Main aapka AI Auto-Reply Bot hoon.\n"
-            "Bas koi bhi message bhejiye aur main turant reply dunga.\n\n"
+            "Text, photo, ya voice note bhejiye — main turant reply dunga.\n\n"
             "Commands:\n"
             "/img <prompt> - AI se free image banayein\n"
             "/help - Sabhi commands dekhein\n"
             "/reset - Chat memory clear karein\n"
             "/pause - Auto-reply pause karein\n"
-            "/resume - Auto-reply wapas chalu karein"
+            "/resume - Auto-reply wapas chalu karein",
+            reply_markup=self._build_start_keyboard(),
         )
+
+    async def button_callback(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        query = update.callback_query
+        if not query or not query.message:
+            return
+        if not self.is_user_allowed(update.effective_user.id if update.effective_user else None):
+            await query.answer("Not authorized.", show_alert=True)
+            return
+
+        await query.answer()
+        if query.data == "action_img":
+            await query.message.reply_text(
+                "AI photo banane ke liye likhein:\n"
+                "/img futuristic city at sunset\n"
+                "ya chat mein likhein: image banao ek cute robot"
+            )
+        elif query.data == "action_help":
+            await self.help_command(update, context)
+        elif query.data == "action_reset":
+            if update.effective_chat:
+                self.ai_service.clear_history(update.effective_chat.id)
+            await query.message.reply_text("Conversation memory cleared for this chat.")
 
     async def help_command(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
         if not update.effective_message:
@@ -257,18 +304,25 @@ class TelegramAutoReplyBot:
 
         await self._send_generated_image(message=message, chat_id=chat.id, context=context, prompt=prompt)
 
-    async def handle_text_message(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+    def _prepare_incoming(
+        self,
+        update: Update,
+        context: ContextTypes.DEFAULT_TYPE,
+        raw_text: str | None = None,
+        allow_empty_private: bool = False,
+    ) -> tuple[Message, int, str] | None:
+        """Validate permissions, paused state, group rules, and cooldown for an update."""
         message = update.effective_message
         chat = update.effective_chat
         user = update.effective_user
         if not message or not chat:
-            return
+            return None
         if user and user.is_bot:
-            return
+            return None
         if not self.is_user_allowed(user.id if user else None):
-            return
+            return None
         if self.is_chat_paused(chat.id):
-            return
+            return None
 
         bot_id = context.bot.id if context.bot else None
         bot_username = context.bot.username if context.bot else None
@@ -277,28 +331,96 @@ class TelegramAutoReplyBot:
             bot_id=bot_id,
             bot_username=bot_username,
             reply_in_groups=self.settings.reply_in_groups,
+            raw_text=raw_text,
+            allow_empty_private=allow_empty_private,
         )
         if prompt is None:
-            return
-
+            return None
         if not self._check_and_update_cooldown(user.id if user else None):
-            return
+            return None
+        return message, chat.id, prompt
 
+    async def _send_text_reply(self, message: Message, chat_id: int, context: ContextTypes.DEFAULT_TYPE, prompt: str) -> None:
         if self.settings.enable_image_generation:
             image_prompt = extract_image_prompt(prompt)
             if image_prompt is not None:
                 await self._send_generated_image(
                     message=message,
-                    chat_id=chat.id,
+                    chat_id=chat_id,
                     context=context,
                     prompt=image_prompt,
                 )
                 return
 
-        await context.bot.send_chat_action(chat_id=chat.id, action=ChatAction.TYPING)
-        reply = await self.ai_service.generate_reply(chat_id=chat.id, user_text=prompt)
+        await context.bot.send_chat_action(chat_id=chat_id, action=ChatAction.TYPING)
+        reply = await self.ai_service.generate_reply(chat_id=chat_id, user_text=prompt)
         for chunk in split_message(reply):
             await message.reply_text(chunk)
+
+    async def handle_text_message(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        prepared = self._prepare_incoming(update, context)
+        if prepared is None:
+            return
+        message, chat_id, prompt = prepared
+        await self._send_text_reply(message=message, chat_id=chat_id, context=context, prompt=prompt)
+
+    async def handle_photo_message(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        message = update.effective_message
+        if not message or not getattr(message, "photo", None):
+            return
+        prepared = self._prepare_incoming(
+            update,
+            context,
+            raw_text=getattr(message, "caption", None) or "",
+            allow_empty_private=True,
+        )
+        if prepared is None:
+            return
+        message, chat_id, caption_prompt = prepared
+
+        await context.bot.send_chat_action(chat_id=chat_id, action=ChatAction.TYPING)
+        tg_file = await message.photo[-1].get_file()
+        image_bytes = bytes(await tg_file.download_as_bytearray())
+        reply = await self.ai_service.generate_image_reply(
+            chat_id=chat_id,
+            prompt=caption_prompt,
+            image_bytes=image_bytes,
+            mime_type="image/jpeg",
+        )
+        for chunk in split_message(reply):
+            await message.reply_text(chunk)
+
+    async def handle_voice_message(self, update: Update, context: ContextTypes.DEFAULT_TYPE) -> None:
+        message = update.effective_message
+        media = getattr(message, "voice", None) or getattr(message, "audio", None) if message else None
+        if not message or not media:
+            return
+        prepared = self._prepare_incoming(
+            update,
+            context,
+            raw_text="",
+            allow_empty_private=True,
+        )
+        if prepared is None:
+            return
+        message, chat_id, _ = prepared
+
+        await context.bot.send_chat_action(chat_id=chat_id, action=ChatAction.TYPING)
+        tg_file = await media.get_file()
+        audio_bytes = bytes(await tg_file.download_as_bytearray())
+        mime_type = getattr(media, "mime_type", None) or "audio/ogg"
+        filename = "audio.mp3" if "mpeg" in mime_type else "voice.ogg"
+
+        transcript = await self.ai_service.transcribe_voice(
+            audio_bytes=audio_bytes,
+            filename=filename,
+            mime_type=mime_type,
+        )
+        if not transcript:
+            await message.reply_text("Sorry, main yeh voice message samajh nahi paya. Kripya text mein likh dein.")
+            return
+
+        await self._send_text_reply(message=message, chat_id=chat_id, context=context, prompt=transcript)
 
     def build_application(self) -> Application:
         """Create and configure the python-telegram-bot Application."""
@@ -309,6 +431,9 @@ class TelegramAutoReplyBot:
         app.add_handler(CommandHandler("reset", self.reset_command))
         app.add_handler(CommandHandler("pause", self.pause_command))
         app.add_handler(CommandHandler("resume", self.resume_command))
+        app.add_handler(CallbackQueryHandler(self.button_callback))
+        app.add_handler(MessageHandler(filters.PHOTO, self.handle_photo_message))
+        app.add_handler(MessageHandler(filters.VOICE | filters.AUDIO, self.handle_voice_message))
         app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, self.handle_text_message))
         return app
 
